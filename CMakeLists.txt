@@ -763,6 +763,7 @@ target_include_directories(OpenSCADLibInternal PUBLIC
   "src/ext"
   "src/ext/lexertl/include"
   "src/ext/libtess2/Include"
+  "submodules/tinygltf"
 )
 
 FLEX_TARGET(openscad_lexer src/core/lexer.l ${OPENSCAD_LIB_OUTPUT_DIR}/lexer.cxx DEFINES_FILE ${OPENSCAD_LIB_OUTPUT_DIR}/lexer.hxx COMPILE_FLAGS ${WINCOMPAT})
@@ -1082,6 +1083,7 @@ set(CORE_SOURCES
   src/io/export.cc
   src/io/export_amf.cc
   src/io/export_dxf.cc
+  src/io/export_glb.cc
   src/io/export_obj.cc
   src/io/export_off.cc
   src/io/export_param.cc

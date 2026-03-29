@@ -33,6 +33,7 @@ enum class FileFormat {
   WRL,
   AMF,
   _3MF,
+  GLB,
   DXF,
   SVG,
   NEFDBG,
@@ -321,6 +322,8 @@ void export_svg(const std::shared_ptr<const Geometry>& geom, std::ostream& outpu
 void export_pov(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
                 const ExportInfo& exportInfo);
 void export_pdf(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
+                const ExportInfo& exportInfo);
+void export_glb(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
                 const ExportInfo& exportInfo);
 void export_nefdbg(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
 void export_nef3(const std::shared_ptr<const Geometry>& geom, std::ostream& output);
