@@ -137,13 +137,21 @@ FontCache::FontCache()
   this->init_ok = false;
   this->library = nullptr;
 
+  const fs::path fallback_wasm_fontdir("/fonts");
+
   // If we've got a bundled fonts.conf, initialize fontconfig with our own config
   // by overriding the built-in fontconfig path.
   // For system installs and dev environments, we leave this alone
-  const fs::path fontdir(PlatformUtils::resourcePath("fonts"));
+  fs::path fontdir(PlatformUtils::resourcePath("fonts"));
+#ifdef __EMSCRIPTEN__
+  if (fontdir.empty() && fs::is_directory(fallback_wasm_fontdir)) {
+    fontdir = fallback_wasm_fontdir;
+  }
+#endif
   if (fs::is_regular_file(fontdir / "fonts.conf")) {
     auto abspath = fontdir.empty() ? fs::current_path() : fs::absolute(fontdir);
     PlatformUtils::setenv("FONTCONFIG_PATH", (abspath.generic_string()).c_str(), 0);
+    PlatformUtils::setenv("FONTCONFIG_FILE", (abspath / "fonts.conf").generic_string().c_str(), 0);
   }
 
   // Just load the configs. We'll build the fonts once all configs are loaded
@@ -156,6 +164,11 @@ FontCache::FontCache()
 
   // Add the built-in fonts & config
   fs::path builtinfontpath(PlatformUtils::resourcePath("fonts"));
+#ifdef __EMSCRIPTEN__
+  if (builtinfontpath.empty() && fs::is_directory(fallback_wasm_fontdir)) {
+    builtinfontpath = fallback_wasm_fontdir;
+  }
+#endif
   if (fs::is_directory(builtinfontpath)) {
 #ifndef __EMSCRIPTEN__
     builtinfontpath = fs::canonical(builtinfontpath);
