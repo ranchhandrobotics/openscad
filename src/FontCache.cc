@@ -150,8 +150,13 @@ FontCache::FontCache()
 #endif
   if (fs::is_regular_file(fontdir / "fonts.conf")) {
     auto abspath = fontdir.empty() ? fs::current_path() : fs::absolute(fontdir);
-    PlatformUtils::setenv("FONTCONFIG_PATH", (abspath.generic_string()).c_str(), 0);
-    PlatformUtils::setenv("FONTCONFIG_FILE", (abspath / "fonts.conf").generic_string().c_str(), 0);
+#ifdef __EMSCRIPTEN__
+    constexpr int overwrite_env = 1;
+#else
+    constexpr int overwrite_env = 0;
+#endif
+    PlatformUtils::setenv("FONTCONFIG_PATH", (abspath.generic_string()).c_str(), overwrite_env);
+    PlatformUtils::setenv("FONTCONFIG_FILE", (abspath / "fonts.conf").generic_string().c_str(), overwrite_env);
   }
 
   // Just load the configs. We'll build the fonts once all configs are loaded
