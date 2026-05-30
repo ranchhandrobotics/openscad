@@ -106,6 +106,7 @@
 #include "glview/RenderSettings.h"
 #include "handle_dep.h"
 #include "io/export.h"
+#include "glview/CsgInfo.h"
 #include "openscad_gui.h"
 #include "openscad_mimalloc.h"
 #include "platform/PlatformUtils.h"
@@ -512,6 +513,16 @@ int do_export(const CommandLine& cmd, const RenderVariables& render_variables, F
     const int dim = fileformat::is3D(export_format) ? 3 : fileformat::is2D(export_format) ? 2 : 0;
     ExportInfo exportInfo = createExportInfo(export_format, fileformat::info(export_format),
                                              input_filename, &cmd.camera, cmd.exportOptions);
+
+    CsgInfo glbCsgInfo;
+    if (export_format == FileFormat::GLB) {
+      glbCsgInfo.compile_products(tree);
+      exportInfo.glbHighlightsProducts = glbCsgInfo.highlights_products.get();
+      exportInfo.glbBackgroundProducts = glbCsgInfo.background_products.get();
+      // Base GLB geometry is always exported from the finalized PolySet.
+      // Modifier products are only used for optional debug overlays.
+    }
+
     if (dim > 0 && !checkAndExport(root_geom, dim, exportInfo, cmd.is_stdout, filename_str)) {
       return 1;
     }

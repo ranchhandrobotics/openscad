@@ -24,6 +24,7 @@ using SPDF = Settings::SettingsExportPdf;
 using S3MF = Settings::SettingsExport3mf;
 
 class PolySet;
+class CSGProducts;
 
 enum class FileFormat {
   ASCII_STL,
@@ -298,6 +299,12 @@ struct ExportInfo {
   std::shared_ptr<const ExportPdfOptions> optionsPdf;
   std::shared_ptr<const Export3mfOptions> options3mf;
   std::shared_ptr<const ExportSvgOptions> optionsSvg;
+
+  // Optional CSG product trees for preview-style exports (e.g. GLB with
+  // highlight/background modifier semantics).
+  const CSGProducts *glbRootProducts{nullptr};
+  const CSGProducts *glbHighlightsProducts{nullptr};
+  const CSGProducts *glbBackgroundProducts{nullptr};
 };
 
 ExportInfo createExportInfo(const FileFormat& format, const FileFormatInfo& info,

@@ -46,10 +46,12 @@
 #include <vector>
 
 #include "Feature.h"
+#include "core/CSGNode.h"
 #include "geometry/Geometry.h"
 #include "geometry/PolySet.h"
 #include "geometry/PolySetUtils.h"
 #include "geometry/linalg.h"
+#include "glview/ColorMap.h"
 #include "io/export.h"
 #include "utils/printutils.h"
 
@@ -205,6 +207,105 @@ void append_primitive(tinygltf::Model& model, tinygltf::Mesh& mesh,
   mesh.primitives.push_back(prim);
 }
 
+void append_primitive_transformed(tinygltf::Model& model, tinygltf::Mesh& mesh,
+                                  const PolySet& ps, const Transform3d& matrix,
+                                  const ColorGroup& group, int material_idx)
+{
+  std::map<size_t, uint32_t> vertex_remap;
+  std::vector<uint32_t> local_indices;
+  local_indices.reserve(group.triangle_indices.size() * 3);
+
+  for (size_t tri_i : group.triangle_indices) {
+    const auto& face = ps.indices[tri_i];
+    for (size_t vi = 0; vi < face.size(); ++vi) {
+      size_t global_vi = face[vi];
+      auto it = vertex_remap.find(global_vi);
+      if (it == vertex_remap.end()) {
+        uint32_t local = static_cast<uint32_t>(vertex_remap.size());
+        vertex_remap[global_vi] = local;
+        local_indices.push_back(local);
+      } else {
+        local_indices.push_back(it->second);
+      }
+    }
+  }
+
+  const uint32_t num_vertices = static_cast<uint32_t>(vertex_remap.size());
+  const uint32_t num_indices  = static_cast<uint32_t>(local_indices.size());
+
+  std::vector<Vector3d> ordered_verts(num_vertices);
+  for (const auto& [global_vi, local_vi] : vertex_remap) {
+    ordered_verts[local_vi] = matrix * ps.vertices[global_vi];
+  }
+
+  double xmin = std::numeric_limits<double>::max(), xmax = std::numeric_limits<double>::lowest();
+  double ymin = xmin, ymax = xmax, zmin = xmin, zmax = xmax;
+  for (const auto& v : ordered_verts) {
+    xmin = std::min(xmin, v[0]); xmax = std::max(xmax, v[0]);
+    ymin = std::min(ymin, v[1]); ymax = std::max(ymax, v[1]);
+    zmin = std::min(zmin, v[2]); zmax = std::max(zmax, v[2]);
+  }
+
+  auto& bin = model.buffers[0].data;
+
+  const size_t pos_byte_offset = bin.size();
+  for (const auto& v : ordered_verts) {
+    append_bytes(bin, static_cast<float>(v[0]));
+    append_bytes(bin, static_cast<float>(v[1]));
+    append_bytes(bin, static_cast<float>(v[2]));
+  }
+  pad_to_4(bin);
+
+  tinygltf::BufferView pos_bv;
+  pos_bv.buffer     = 0;
+  pos_bv.byteOffset = pos_byte_offset;
+  pos_bv.byteLength = num_vertices * 3 * sizeof(float);
+  pos_bv.target     = TINYGLTF_TARGET_ARRAY_BUFFER;
+  const int pos_bv_idx = static_cast<int>(model.bufferViews.size());
+  model.bufferViews.push_back(pos_bv);
+
+  tinygltf::Accessor pos_acc;
+  pos_acc.bufferView    = pos_bv_idx;
+  pos_acc.byteOffset    = 0;
+  pos_acc.componentType = TINYGLTF_COMPONENT_TYPE_FLOAT;
+  pos_acc.count         = num_vertices;
+  pos_acc.type          = TINYGLTF_TYPE_VEC3;
+  pos_acc.minValues     = {xmin, ymin, zmin};
+  pos_acc.maxValues     = {xmax, ymax, zmax};
+  const int pos_acc_idx = static_cast<int>(model.accessors.size());
+  model.accessors.push_back(pos_acc);
+
+  const size_t idx_byte_offset = bin.size();
+  for (uint32_t idx : local_indices) {
+    append_bytes(bin, idx);
+  }
+  pad_to_4(bin);
+
+  tinygltf::BufferView idx_bv;
+  idx_bv.buffer     = 0;
+  idx_bv.byteOffset = idx_byte_offset;
+  idx_bv.byteLength = num_indices * sizeof(uint32_t);
+  idx_bv.target     = TINYGLTF_TARGET_ELEMENT_ARRAY_BUFFER;
+  const int idx_bv_idx = static_cast<int>(model.bufferViews.size());
+  model.bufferViews.push_back(idx_bv);
+
+  tinygltf::Accessor idx_acc;
+  idx_acc.bufferView    = idx_bv_idx;
+  idx_acc.byteOffset    = 0;
+  idx_acc.componentType = TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT;
+  idx_acc.count         = num_indices;
+  idx_acc.type          = TINYGLTF_TYPE_SCALAR;
+  const int idx_acc_idx = static_cast<int>(model.accessors.size());
+  model.accessors.push_back(idx_acc);
+
+  tinygltf::Primitive prim;
+  prim.attributes["POSITION"] = pos_acc_idx;
+  prim.indices                = idx_acc_idx;
+  prim.material               = material_idx;
+  prim.mode                   = TINYGLTF_MODE_TRIANGLES;
+  mesh.primitives.push_back(prim);
+}
+
 tinygltf::Material make_material(const Color4f& col)
 {
   float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
@@ -219,11 +320,180 @@ tinygltf::Material make_material(const Color4f& col)
   return mat;
 }
 
+Color4f preview_highlight_color()
+{
+  return {255, 81, 81, 128};
+}
+
+Color4f preview_background_color()
+{
+  return {180, 180, 180, 128};
+}
+
+void append_csg_products(tinygltf::Model& model, tinygltf::Mesh& gltf_mesh,
+                         const CSGProducts *products, const Color4f& materialFront,
+                         const Color4f& cutoutColor, const Color4f& highlightColor,
+                         const Color4f& backgroundColor, bool forceHighlight,
+                         bool forceBackground)
+{
+  if (!products) {
+    return;
+  }
+
+  for (const auto& product : products->products) {
+    for (const auto& csgobj : product.intersections) {
+      if (!csgobj.leaf || !csgobj.leaf->polyset) {
+        continue;
+      }
+
+      auto ps = csgobj.leaf->polyset;
+      if (!ps->isTriangular()) {
+        ps = PolySetUtils::tessellate_faces(*ps);
+      }
+      if (!ps || ps->indices.empty()) {
+        continue;
+      }
+
+      if (forceHighlight || forceBackground) {
+        const Color4f forced = forceHighlight ? highlightColor : backgroundColor;
+        const int mat_idx = static_cast<int>(model.materials.size());
+        model.materials.push_back(make_material(forced));
+
+        ColorGroup group;
+        group.color = forced;
+        group.triangle_indices.reserve(ps->indices.size());
+        for (size_t i = 0; i < ps->indices.size(); ++i) {
+          group.triangle_indices.push_back(i);
+        }
+
+        append_primitive_transformed(model, gltf_mesh, *ps, csgobj.leaf->matrix, group, mat_idx);
+      } else {
+        const Color4f defaultColor = csgobj.leaf->color.isValid() ? csgobj.leaf->color : materialFront;
+        const std::vector<ColorGroup> groups = build_color_groups(*ps, defaultColor);
+        for (const auto& group : groups) {
+          const int mat_idx = static_cast<int>(model.materials.size());
+          model.materials.push_back(make_material(group.color));
+          append_primitive_transformed(model, gltf_mesh, *ps, csgobj.leaf->matrix, group, mat_idx);
+        }
+      }
+    }
+
+    for (const auto& csgobj : product.subtractions) {
+      if (!csgobj.leaf || !csgobj.leaf->polyset) {
+        continue;
+      }
+
+      auto ps = csgobj.leaf->polyset;
+      if (!ps->isTriangular()) {
+        ps = PolySetUtils::tessellate_faces(*ps);
+      }
+      if (!ps || ps->indices.empty()) {
+        continue;
+      }
+
+      const Color4f forced = forceHighlight ? highlightColor : (forceBackground ? backgroundColor : cutoutColor);
+      const int mat_idx = static_cast<int>(model.materials.size());
+      model.materials.push_back(make_material(forced));
+
+      ColorGroup group;
+      group.color = forced;
+      group.triangle_indices.reserve(ps->indices.size());
+      for (size_t i = 0; i < ps->indices.size(); ++i) {
+        group.triangle_indices.push_back(i);
+      }
+
+      append_primitive_transformed(model, gltf_mesh, *ps, csgobj.leaf->matrix, group, mat_idx);
+    }
+  }
+}
+
 } // namespace
 
 void export_glb(const std::shared_ptr<const Geometry>& geom, std::ostream& output,
                 const ExportInfo& exportInfo)
 {
+  const bool hasDebugModifierProducts = exportInfo.glbHighlightsProducts ||
+                                        exportInfo.glbBackgroundProducts;
+  const bool useModifierProducts = hasDebugModifierProducts;
+
+  if (useModifierProducts) {
+    tinygltf::Model model;
+    model.asset.version   = "2.0";
+    model.asset.generator = EXPORT_CREATOR;
+    model.buffers.emplace_back();
+
+    tinygltf::Mesh gltf_mesh;
+    gltf_mesh.name = "OpenSCAD Model";
+
+    const auto *cs = exportInfo.colorScheme;
+    const Color4f materialFront = cs ? ColorMap::getColor(*cs, RenderColor::OPENCSG_FACE_FRONT_COLOR)
+                                     : exportInfo.defaultColor;
+    const Color4f cutoutColor = cs ? ColorMap::getColor(*cs, RenderColor::OPENCSG_FACE_BACK_COLOR)
+                                   : exportInfo.defaultColor;
+    const Color4f highlightColor = preview_highlight_color();
+    const Color4f backgroundColor = preview_background_color();
+
+    const auto append_polyset_root = [&]() {
+      std::shared_ptr<const PolySet> ps = PolySetUtils::getGeometryAsPolySet(geom);
+      if (!ps) {
+        return;
+      }
+      if (!ps->isTriangular()) {
+        ps = PolySetUtils::tessellate_faces(*ps);
+      }
+      if (Feature::ExperimentalPredictibleOutput.is_enabled()) {
+        ps = createSortedPolySet(*ps);
+      }
+
+      const Color4f defaultColor = exportInfo.defaultColor;
+      const std::vector<ColorGroup> groups = build_color_groups(*ps, defaultColor);
+      for (const auto& group : groups) {
+        const int mat_idx = static_cast<int>(model.materials.size());
+        model.materials.push_back(make_material(group.color));
+        append_primitive(model, gltf_mesh, *ps, group, mat_idx);
+      }
+    };
+
+    // Always export the base model from finalized PolySet geometry so nested
+    // color()/alpha assignments survive complex CSG trees.
+    //
+    // Debug modifiers (#, %) are then added as transparent overlays below.
+    // This avoids leaking raw CSG subtraction operands into the base model,
+    // which can otherwise appear as incorrect opaque cutouts.
+    append_polyset_root();
+
+    append_csg_products(model, gltf_mesh, exportInfo.glbHighlightsProducts,
+                        materialFront, cutoutColor, highlightColor, backgroundColor,
+                        true, false);
+    append_csg_products(model, gltf_mesh, exportInfo.glbBackgroundProducts,
+                        materialFront, cutoutColor, highlightColor, backgroundColor,
+                        false, true);
+
+    if (gltf_mesh.primitives.empty()) {
+      LOG(message_group::Warning, "GLB export: no primitives generated from CSG products, falling back to PolySet export");
+    } else {
+      model.buffers[0].name = "geometry";
+      model.meshes.push_back(gltf_mesh);
+
+      tinygltf::Node node;
+      node.mesh = 0;
+      model.nodes.push_back(node);
+
+      tinygltf::Scene scene;
+      scene.nodes = {0};
+      model.scenes.push_back(scene);
+      model.defaultScene = 0;
+
+      tinygltf::TinyGLTF writer;
+      if (!writer.WriteGltfSceneToStream(&model, output, /*prettyPrint=*/false, /*writeBinary=*/true)) {
+        LOG(message_group::Export_Error, "GLB export: failed to write GLB stream");
+      }
+      return;
+    }
+  }
+
+  // Always use the PolySet-based path for root geometry so that per-triangle
+  // color_indices (set by color() calls, including transparency) are preserved.
   std::shared_ptr<const PolySet> ps = PolySetUtils::getGeometryAsPolySet(geom);
   if (!ps) {
     LOG(message_group::Export_Error, "GLB export: failed to convert geometry to PolySet");
@@ -255,9 +525,7 @@ void export_glb(const std::shared_ptr<const Geometry>& geom, std::ostream& outpu
     append_primitive(model, gltf_mesh, *ps, group, mat_idx);
   }
 
-  // Update the buffer's reported byte length.
   model.buffers[0].name = "geometry";
-  // tinygltf computes byteLength from data.size() automatically.
 
   model.meshes.push_back(gltf_mesh);
 
